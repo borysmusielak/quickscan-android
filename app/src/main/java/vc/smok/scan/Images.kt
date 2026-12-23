@@ -10,6 +10,7 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.net.Uri
 import java.io.File
+import java.io.IOException
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -28,7 +29,7 @@ object Images {
         var bmp = decode(ImageDecoder.createSource(original))
         if (rotation % 360 != 0) {
             val m = Matrix().apply { postRotate(rotation.toFloat()) }
-            bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+            bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true).also { bmp.recycle() }
         }
         if (brightness != 0f || contrast != 1f) {
             val out = Bitmap.createBitmap(bmp.width, bmp.height, Bitmap.Config.ARGB_8888)
@@ -36,6 +37,7 @@ object Images {
                 colorFilter = ColorMatrixColorFilter(ColorMatrix(colorMatrix(brightness, contrast)))
             }
             Canvas(out).drawBitmap(bmp, 0f, 0f, paint)
+            bmp.recycle()
             bmp = out
         }
         write(bmp, dest)
@@ -58,8 +60,13 @@ object Images {
         if (scale < 1f) decoder.setTargetSize((info.size.width * scale).roundToInt(), (info.size.height * scale).roundToInt())
     }
 
+    /** Writes and fsyncs, and fails loudly: compress() reports write errors only through its return value. */
     private fun write(bmp: Bitmap, dest: File) {
         dest.parentFile?.mkdirs()
-        dest.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, QUALITY, it) }
+        dest.outputStream().use {
+            if (!bmp.compress(Bitmap.CompressFormat.JPEG, QUALITY, it)) throw IOException("Couldn't write ${dest.name}")
+            it.fd.sync()
+        }
+        bmp.recycle()
     }
 }

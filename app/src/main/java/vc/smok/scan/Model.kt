@@ -10,11 +10,16 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -30,13 +35,18 @@ class AppModel(private val app: Application, private val state: SavedStateHandle
     private val store = Store(File(app.filesDir, "docs"))
     private val jobs = Mutex()
 
-    var docs by mutableStateOf(store.list())
+    var docs by mutableStateOf(emptyList<Doc>())
+        private set
+    /** False until the library has been read from disk, so Home doesn't flash its empty state. */
+    var loaded by mutableStateOf(false)
         private set
     var screen by mutableStateOf<Screen>(Screen.Home)
     /** Non-null while a blocking job runs; shown in a progress dialog. */
     var busy by mutableStateOf<String?>(null)
         private set
     var message by mutableStateOf<String?>(null)
+    /** A finished PDF waiting for the UI to open the share sheet (the job may outlive the activity that asked). */
+    var shareReady by mutableStateOf<Pair<Doc, File>?>(null)
 
     // Targets of pending scanner / Save-picker results. Kept in SavedStateHandle so they survive the
     // activity (or the whole process) being recreated while the other app is in front.
@@ -48,6 +58,16 @@ class AppModel(private val app: Application, private val state: SavedStateHandle
     var saveTarget: String?
         get() = state["saveTarget"]
         set(value) = state.set("saveTarget", value)
+
+    init {
+        job(null) {
+            docs = withContext(Dispatchers.IO) {
+                store.repair()
+                store.list()
+            }
+            loaded = true
+        }
+    }
 
     fun doc(id: String) = docs.find { it.id == id }
     fun file(doc: Doc, page: Page) = store.file(doc, page.file)
@@ -66,7 +86,11 @@ class AppModel(private val app: Application, private val state: SavedStateHandle
         job("Saving pages…") {
             val doc = targetId?.let(::doc) ?: Doc(UUID.randomUUID().toString(), defaultName(), System.currentTimeMillis(), emptyList())
             val pages = withContext(Dispatchers.IO) {
-                uris.map { uri -> newImage().also { Images.import(app, uri, store.file(doc, it)) }.let { Page(it, it) } }
+                // Two at a time: faster than one, without holding many full-size bitmaps in memory.
+                val gate = Semaphore(2)
+                uris.map { uri ->
+                    async { gate.withPermit { newImage().also { Images.import(app, uri, store.file(doc, it)) }.let { Page(it, it) } } }
+                }.awaitAll()
             }
             save(doc.copy(pages = doc.pages + pages))
             withContext(Dispatchers.IO) { uris.forEach(::deleteScannerCopy) }
@@ -75,7 +99,8 @@ class AppModel(private val app: Application, private val state: SavedStateHandle
     }
 
     fun rename(id: String, name: String) {
-        if (name.isNotBlank()) job(null) { doc(id)?.let { save(it.copy(name = name.trim())) } }
+        val clean = name.trim().take(MAX_NAME)
+        if (clean.isNotEmpty()) job(null) { doc(id)?.let { save(it.copy(name = clean)) } }
     }
 
     fun delete(id: String) = job(null) {
@@ -90,8 +115,11 @@ class AppModel(private val app: Application, private val state: SavedStateHandle
         val doc = doc(id) ?: return@job
         val index = doc.pages.indexOfFirst { it.file == pageFile }.takeIf { it >= 0 } ?: return@job
         val page = doc.pages[index]
-        val name = newImage()
-        withContext(Dispatchers.IO) { Images.render(store.file(doc, page.original), rotation, brightness, contrast, store.file(doc, name)) }
+        // Edits reset to none: point back at the original instead of re-encoding it.
+        val name = if (rotation % 360 == 0 && brightness == 0f && contrast == 1f) page.original else newImage()
+        if (name != page.original) {
+            withContext(Dispatchers.IO) { Images.render(store.file(doc, page.original), rotation, brightness, contrast, store.file(doc, name)) }
+        }
         val edited = page.copy(file = name, rotation = rotation, brightness = brightness, contrast = contrast)
         save(doc.copy(pages = doc.pages.toMutableList().apply { set(index, edited) }))
     }
@@ -118,9 +146,9 @@ class AppModel(private val app: Application, private val state: SavedStateHandle
         }
     }
 
-    fun share(id: String, then: suspend (Doc, File) -> Unit) = job("Preparing PDF…") {
+    fun share(id: String) = job("Preparing PDF…") {
         val doc = doc(id) ?: return@job
-        then(doc, buildPdf(doc))
+        shareReady = doc to buildPdf(doc)
     }
 
     fun saveTo(id: String, uri: Uri) = job("Preparing PDF…") {
@@ -140,7 +168,7 @@ class AppModel(private val app: Application, private val state: SavedStateHandle
 
     /** Builds (or reuses, if the document hasn't changed since) the PDF. */
     private suspend fun buildPdf(doc: Doc): File {
-        val out = File(pdfDir(doc), "${doc.hashCode().toUInt()}/${fileName(doc)}")
+        val out = File(pdfDir(doc), "v${Pdf.VERSION}-${doc.hashCode().toUInt()}/${fileName(doc)}")
         if (!out.exists()) {
             withContext(Dispatchers.IO) {
                 pdfDir(doc).deleteRecursively()
@@ -148,7 +176,7 @@ class AppModel(private val app: Application, private val state: SavedStateHandle
             }
             val tmp = File(out.parentFile, "building.tmp")
             Pdf.build(app, store, doc, tmp) { busy = "Reading text · page ${it + 1} of ${doc.pages.size}" }
-            tmp.renameTo(out)
+            if (!tmp.renameTo(out)) throw IOException("Couldn't write the PDF")
         }
         return out
     }
@@ -186,6 +214,8 @@ class AppModel(private val app: Application, private val state: SavedStateHandle
                     block()
                 } catch (e: Exception) {
                     message = "Something went wrong: ${e.message ?: e.javaClass.simpleName}"
+                } catch (e: OutOfMemoryError) {
+                    message = "Not enough memory. Try splitting the document into smaller ones."
                 } finally {
                     busy = null
                 }
@@ -198,6 +228,13 @@ class AppModel(private val app: Application, private val state: SavedStateHandle
     private fun defaultName() = "Scan " + SimpleDateFormat("yyyy-MM-dd HH.mm", Locale.getDefault()).format(Date())
 
     companion object {
-        fun fileName(doc: Doc) = doc.name.replace(Regex("[\\\\/:*?\"<>|]"), "_") + ".pdf"
+        private const val MAX_NAME = 120
+
+        /** Safe file name, kept well under the 255-byte limit even for multi-byte (e.g. CJK, emoji) names. */
+        fun fileName(doc: Doc): String {
+            var base = doc.name.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            while (base.toByteArray().size > 200) base = base.dropLast(1)
+            return "$base.pdf"
+        }
     }
 }

@@ -1,0 +1,4 @@
+<resources>
+    <!-- Dark window background while launching in dark mode, instead of a white flash. -->
+    <style name="Theme.Scan" parent="android:Theme.Material.NoActionBar" />
+</resources>

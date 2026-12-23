@@ -29,6 +29,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -158,7 +165,7 @@ fun App(model: AppModel) {
         model.saveTarget = null
     }
 
-    val share = { doc: Doc -> model.share(doc.id) { d, file -> sharePdf(ctx, d, file) } }
+    val share = { doc: Doc -> model.share(doc.id) }
     val save = { doc: Doc ->
         model.saveTarget = doc.id
         saveLauncher.launch(AppModel.fileName(doc))
@@ -185,6 +192,14 @@ fun App(model: AppModel) {
                     Text(label)
                 }
             }
+        }
+    }
+
+    // Opened from whichever activity is current when the PDF is ready, not the one that asked for it.
+    LaunchedEffect(model.shareReady) {
+        model.shareReady?.let { (doc, file) ->
+            model.shareReady = null
+            sharePdf(ctx, doc, file)
         }
     }
 
@@ -219,13 +234,22 @@ fun HomeScreen(model: AppModel, onScan: () -> Unit, onShare: (Doc) -> Unit) {
             )
         },
     ) { padding ->
+        if (!model.loaded) return@Scaffold
         if (model.docs.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
                 Text("Tap Scan to scan your first document", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             return@Scaffold
         }
-        LazyColumn(contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = 96.dp)) {
+        val dir = LocalLayoutDirection.current
+        LazyColumn(
+            contentPadding = PaddingValues(
+                start = padding.calculateStartPadding(dir),
+                top = padding.calculateTopPadding(),
+                end = padding.calculateEndPadding(dir),
+                bottom = padding.calculateBottomPadding() + 88.dp, // clear of the Scan button
+            ),
+        ) {
             items(model.docs, key = { it.id }) { doc ->
                 ListItem(
                     modifier = Modifier.clickable { model.screen = Screen.DocView(doc.id) },
@@ -267,7 +291,7 @@ fun DocScreen(model: AppModel, doc: Doc, onAddPages: () -> Unit, onShare: () -> 
         },
         bottomBar = {
             Row(
-                Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp),
+                Modifier.fillMaxWidth().navigationBarsPadding().displayCutoutPadding().padding(horizontal = 16.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 FilledTonalButton(onClick = onAddPages) { Icon(Icons.Default.AddAPhoto, null); Spacer(Modifier.width(6.dp)); Text("Add") }
@@ -276,9 +300,15 @@ fun DocScreen(model: AppModel, doc: Doc, onAddPages: () -> Unit, onShare: () -> 
             }
         },
     ) { padding ->
+        val dir = LocalLayoutDirection.current
         LazyVerticalGrid(
             columns = GridCells.Adaptive(150.dp),
-            contentPadding = PaddingValues(16.dp, padding.calculateTopPadding() + 8.dp, 16.dp, padding.calculateBottomPadding() + 16.dp),
+            contentPadding = PaddingValues(
+                padding.calculateStartPadding(dir) + 16.dp,
+                padding.calculateTopPadding() + 8.dp,
+                padding.calculateEndPadding(dir) + 16.dp,
+                padding.calculateBottomPadding() + 16.dp,
+            ),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -305,7 +335,7 @@ fun DocScreen(model: AppModel, doc: Doc, onAddPages: () -> Unit, onShare: () -> 
         AlertDialog(
             onDismissRequest = { deleting = false },
             title = { Text("Delete this document?") },
-            text = { Text("All ${doc.pages.size} pages will be removed from the app.") },
+            text = { Text(if (doc.pages.size == 1) "Its page will be removed from the app." else "All ${doc.pages.size} pages will be removed from the app.") },
             confirmButton = { TextButton(onClick = { model.delete(doc.id); deleting = false }) { Text("Delete") } },
             dismissButton = { TextButton(onClick = { deleting = false }) { Text("Cancel") } },
         )
@@ -341,43 +371,68 @@ fun PageScreen(model: AppModel, doc: Doc, index: Int) {
             )
         },
     ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).navigationBarsPadding()) {
-            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                // Size of the image fitted unrotated, then shrunk so it still fits when turned sideways.
-                val boxAspect = maxWidth / maxHeight
-                val (w, h) = if (aspect > boxAspect) maxWidth to maxWidth / aspect else maxHeight * aspect to maxHeight
-                val sideways = rotation % 180 != 0
-                val fit = if (sideways) min(maxWidth / h, maxHeight / w) else 1f
-                AsyncImage(
-                    model = original,
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
-                    colorFilter = ColorFilter.colorMatrix(ColorMatrix(Images.colorMatrix(brightness, contrast))),
-                    modifier = Modifier.width(w).height(h).graphicsLayer {
-                        rotationZ = rotation.toFloat()
-                        scaleX = fit
-                        scaleY = fit
-                    },
-                )
+        // Scaffold's padding already includes the system bars; don't add them again.
+        BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
+            val preview = @Composable { modifier: Modifier ->
+                PagePreview(original, aspect, rotation, brightness, contrast, modifier)
             }
-            Column(Modifier.padding(horizontal = 20.dp)) {
-                Text("Brightness", style = MaterialTheme.typography.labelLarge)
-                Slider(brightness, { brightness = it }, valueRange = -100f..100f)
-                Text("Contrast", style = MaterialTheme.typography.labelLarge)
-                Slider(contrast, { contrast = it }, valueRange = 0.5f..2.5f)
+            val controls = @Composable { modifier: Modifier ->
+                Column(modifier.verticalScroll(rememberScrollState())) {
+                    Column(Modifier.padding(horizontal = 20.dp)) {
+                        Text("Brightness", style = MaterialTheme.typography.labelLarge)
+                        Slider(brightness, { brightness = it }, valueRange = -100f..100f)
+                        Text("Contrast", style = MaterialTheme.typography.labelLarge)
+                        Slider(contrast, { contrast = it }, valueRange = 0.5f..2.5f)
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().padding(16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconButton(onClick = { rotation = (rotation + 270) % 360 }) { Icon(Icons.AutoMirrored.Filled.RotateLeft, "Rotate left") }
+                        IconButton(onClick = { rotation = (rotation + 90) % 360 }) { Icon(Icons.AutoMirrored.Filled.RotateRight, "Rotate right") }
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = { rotation = 0; brightness = 0f; contrast = 1f }) { Text("Reset") }
+                        Button(onClick = { model.editPage(doc.id, page.file, rotation, brightness, contrast) }, enabled = changed) { Text("Apply") }
+                    }
+                }
             }
-            Row(
-                Modifier.fillMaxWidth().padding(16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = { rotation = (rotation + 270) % 360 }) { Icon(Icons.AutoMirrored.Filled.RotateLeft, "Rotate left") }
-                IconButton(onClick = { rotation = (rotation + 90) % 360 }) { Icon(Icons.AutoMirrored.Filled.RotateRight, "Rotate right") }
-                Spacer(Modifier.weight(1f))
-                TextButton(onClick = { rotation = 0; brightness = 0f; contrast = 1f }) { Text("Reset") }
-                Button(onClick = { model.editPage(doc.id, page.file, rotation, brightness, contrast) }, enabled = changed) { Text("Apply") }
+            if (maxWidth > maxHeight) {
+                val controlsWidth = minOf(360.dp, maxWidth / 2)
+                Row(Modifier.fillMaxSize()) {
+                    preview(Modifier.weight(1f).fillMaxHeight())
+                    controls(Modifier.width(controlsWidth).fillMaxHeight())
+                }
+            } else {
+                Column(Modifier.fillMaxSize()) {
+                    preview(Modifier.weight(1f).fillMaxWidth())
+                    controls(Modifier.fillMaxWidth())
+                }
             }
         }
+    }
+}
+
+/** The original page with unapplied edits previewed live (color matrix plus rotation, kept fitted in the box). */
+@Composable
+private fun PagePreview(original: File, aspect: Float, rotation: Int, brightness: Float, contrast: Float, modifier: Modifier) {
+    BoxWithConstraints(modifier.padding(16.dp), contentAlignment = Alignment.Center) {
+        if (maxWidth <= 0.dp || maxHeight <= 0.dp) return@BoxWithConstraints
+        // Size of the image fitted unrotated, then shrunk so it still fits when turned sideways.
+        val boxAspect = maxWidth / maxHeight
+        val (w, h) = if (aspect > boxAspect) maxWidth to maxWidth / aspect else maxHeight * aspect to maxHeight
+        val fit = if (rotation % 180 != 0) min(maxWidth / h, maxHeight / w) else 1f
+        AsyncImage(
+            model = original,
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            colorFilter = ColorFilter.colorMatrix(ColorMatrix(Images.colorMatrix(brightness, contrast))),
+            modifier = Modifier.width(w).height(h).graphicsLayer {
+                rotationZ = rotation.toFloat()
+                scaleX = fit
+                scaleY = fit
+            },
+        )
     }
 }
 

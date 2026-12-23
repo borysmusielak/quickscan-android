@@ -20,7 +20,9 @@ every phone sold since about 2018.
   import photos from the gallery.
 - **Edit pages:** rotate, adjust brightness and contrast, reorder, delete, and add more pages later.
 - **Searchable PDF:** on-device OCR adds an invisible text layer, so you can search the PDF and copy
-  text from it. Pages are A4 width, about 300–500 KB each, small enough to email.
+  text from it. Pages are A4 width, about 300–500 KB each, small enough to email. OCR covers
+  Latin-alphabet languages (English, Polish, German, Spanish and so on); for other scripts the PDF
+  still looks right, but its text won't be searchable.
 - **Share or save:** send through any app (Gmail, WhatsApp, Slack, Drive and so on) or save to a
   folder you choose.
 - **Library:** past scans stay in the app so you can reopen, rename, extend or re-share them.
@@ -61,7 +63,7 @@ keyPassword=…
 |---|---|
 | `MainActivity.kt` | Compose UI: library, document, page editor; launches the ML Kit scanner |
 | `Model.kt` | App state and actions (import, edit, reorder, export) |
-| `Store.kt` | Each document is a folder with `doc.json` plus page JPEGs |
+| `Store.kt` | Each document is a folder with `doc.json`, page JPEGs and cached OCR results |
 | `Images.kt` | Import and downscale; page edits are always re-rendered from the original image |
 | `Pdf.kt` | PDFBox writes JPEG pages as-is and lays ML Kit OCR lines over them as invisible text |
 
