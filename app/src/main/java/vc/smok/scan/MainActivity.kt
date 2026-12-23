@@ -82,6 +82,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -151,16 +152,15 @@ fun App(model: AppModel) {
         Unit
     }
 
-    var saving by remember { mutableStateOf<Doc?>(null) }
     val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
-        val doc = saving
-        if (uri != null && doc != null) model.saveTo(doc, uri)
-        saving = null
+        val id = model.saveTarget
+        if (uri != null && id != null) model.saveTo(id, uri)
+        model.saveTarget = null
     }
 
-    val share = { doc: Doc -> model.pdf(doc) { sharePdf(ctx, doc, it) } }
+    val share = { doc: Doc -> model.share(doc.id) { d, file -> sharePdf(ctx, d, file) } }
     val save = { doc: Doc ->
-        saving = doc
+        model.saveTarget = doc.id
         saveLauncher.launch(AppModel.fileName(doc))
     }
 
@@ -251,8 +251,8 @@ fun HomeScreen(model: AppModel, onScan: () -> Unit, onShare: (Doc) -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DocScreen(model: AppModel, doc: Doc, onAddPages: () -> Unit, onShare: () -> Unit, onSave: () -> Unit) {
-    var renaming by remember { mutableStateOf(false) }
-    var deleting by remember { mutableStateOf(false) }
+    var renaming by rememberSaveable { mutableStateOf(false) }
+    var deleting by rememberSaveable { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -292,12 +292,12 @@ fun DocScreen(model: AppModel, doc: Doc, onAddPages: () -> Unit, onShare: () -> 
     }
 
     if (renaming) {
-        var name by remember { mutableStateOf(doc.name) }
+        var name by rememberSaveable { mutableStateOf(doc.name) }
         AlertDialog(
             onDismissRequest = { renaming = false },
             title = { Text("Rename") },
             text = { OutlinedTextField(name, { name = it }, singleLine = true) },
-            confirmButton = { TextButton(onClick = { model.rename(doc, name); renaming = false }) { Text("Save") } },
+            confirmButton = { TextButton(onClick = { model.rename(doc.id, name); renaming = false }) { Text("Save") } },
             dismissButton = { TextButton(onClick = { renaming = false }) { Text("Cancel") } },
         )
     }
@@ -306,7 +306,7 @@ fun DocScreen(model: AppModel, doc: Doc, onAddPages: () -> Unit, onShare: () -> 
             onDismissRequest = { deleting = false },
             title = { Text("Delete this document?") },
             text = { Text("All ${doc.pages.size} pages will be removed from the app.") },
-            confirmButton = { TextButton(onClick = { model.delete(doc); deleting = false }) { Text("Delete") } },
+            confirmButton = { TextButton(onClick = { model.delete(doc.id); deleting = false }) { Text("Delete") } },
             dismissButton = { TextButton(onClick = { deleting = false }) { Text("Cancel") } },
         )
     }
@@ -317,9 +317,9 @@ fun DocScreen(model: AppModel, doc: Doc, onAddPages: () -> Unit, onShare: () -> 
 fun PageScreen(model: AppModel, doc: Doc, index: Int) {
     val page = doc.pages[index]
     // Edits preview live on the original; "Apply" bakes them into a new page image.
-    var rotation by remember(page.file) { mutableIntStateOf(page.rotation) }
-    var brightness by remember(page.file) { mutableFloatStateOf(page.brightness) }
-    var contrast by remember(page.file) { mutableFloatStateOf(page.contrast) }
+    var rotation by rememberSaveable(page.file) { mutableIntStateOf(page.rotation) }
+    var brightness by rememberSaveable(page.file) { mutableFloatStateOf(page.brightness) }
+    var contrast by rememberSaveable(page.file) { mutableFloatStateOf(page.contrast) }
     val changed = rotation != page.rotation || brightness != page.brightness || contrast != page.contrast
     val original = model.original(doc, page)
     val aspect = remember(page.original) {
@@ -334,9 +334,9 @@ fun PageScreen(model: AppModel, doc: Doc, index: Int) {
                 navigationIcon = { IconButton(onClick = { model.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 title = { Text("Page ${index + 1} of ${doc.pages.size}") },
                 actions = {
-                    IconButton(onClick = { model.movePage(doc, index, index - 1) }, enabled = index > 0) { Icon(Icons.Default.ChevronLeft, "Move earlier") }
-                    IconButton(onClick = { model.movePage(doc, index, index + 1) }, enabled = index < doc.pages.lastIndex) { Icon(Icons.Default.ChevronRight, "Move later") }
-                    IconButton(onClick = { model.deletePage(doc, index) }) { Icon(Icons.Default.Delete, "Delete page") }
+                    IconButton(onClick = { model.movePage(doc.id, page.file, -1) }, enabled = index > 0) { Icon(Icons.Default.ChevronLeft, "Move earlier") }
+                    IconButton(onClick = { model.movePage(doc.id, page.file, 1) }, enabled = index < doc.pages.lastIndex) { Icon(Icons.Default.ChevronRight, "Move later") }
+                    IconButton(onClick = { model.deletePage(doc.id, page.file) }) { Icon(Icons.Default.Delete, "Delete page") }
                 },
             )
         },
@@ -375,7 +375,7 @@ fun PageScreen(model: AppModel, doc: Doc, index: Int) {
                 IconButton(onClick = { rotation = (rotation + 90) % 360 }) { Icon(Icons.AutoMirrored.Filled.RotateRight, "Rotate right") }
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = { rotation = 0; brightness = 0f; contrast = 1f }) { Text("Reset") }
-                Button(onClick = { model.editPage(doc, index, rotation, brightness, contrast) }, enabled = changed) { Text("Apply") }
+                Button(onClick = { model.editPage(doc.id, page.file, rotation, brightness, contrast) }, enabled = changed) { Text("Apply") }
             }
         }
     }

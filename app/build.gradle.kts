@@ -15,8 +15,8 @@ android {
         applicationId = "vc.smok.scan"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.0.1"
         ndk { abiFilters += "arm64-v8a" } // Pixels are arm64; drops ~30 MB of OCR libraries for other CPUs
     }
 

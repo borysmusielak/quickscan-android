@@ -27,9 +27,12 @@ every phone sold since about 2018.
 
 ## Privacy
 
-QuickScan has no servers and no analytics. Scanning and text recognition use Google's on-device
-[ML Kit](https://developers.google.com/ml-kit) (the Document Scanner runs through Google Play
-Services). Your documents stay in the app's private storage until you share them.
+QuickScan has no servers and no analytics, and it doesn't have internet permission. Scanning and
+text recognition use Google's on-device [ML Kit](https://developers.google.com/ml-kit). The Document
+Scanner screen runs inside Google Play Services, which downloads it on first use and follows
+Google's own privacy terms. Your documents stay in the app's private storage until you share them.
+They're excluded from Google cloud backup but do move to a new phone in a direct phone-to-phone
+transfer (Android 12+).
 
 ## Build from source
 
